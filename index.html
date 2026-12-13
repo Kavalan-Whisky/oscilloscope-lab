@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>示波器實驗室 Oscilloscope Lab｜波形與李薩如圖形</title>
+<meta name="description" content="雙通道訊號產生器與示波器模擬：觸發、時基、量測（Vpp/Vrms/頻率/相位差）、XY 李薩如圖形與取樣混疊警告。教育模擬。">
+<style>
+:root{--bg:#0b1116;--panel:#131e26;--panel2:#0e171f;--ink:#e8f1f5;--mut:#9db4c0;--acc:#ffd23f;--acc2:#39d5e8;--ok:#57e389;--warn:#ff9f43;--bad:#ff6b6b;--line:#263945}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.55}
+header{padding:18px 16px 6px;max-width:1180px;margin:auto}
+h1{font-size:1.5rem;margin:0 0 4px}
+.sub{color:var(--mut);margin:0;font-size:.92rem}
+main{max-width:1180px;margin:auto;padding:12px 16px 24px;display:grid;gap:14px}
+@media(min-width:900px){main{grid-template-columns:minmax(0,1.35fr) minmax(300px,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{font-size:1.02rem;margin:0 0 10px}
+canvas#scope{width:100%;height:auto;display:block;background:#04140c;border-radius:10px;border:1px solid #1d3a2a}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,select,input[type=number]{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:7px 10px;font-size:.92rem}
+button{cursor:pointer}
+button.on{background:var(--acc);color:#1a1a05;border-color:var(--acc);font-weight:700}
+button:active{transform:translateY(1px)}
+.presets button{font-size:.85rem}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px}
+@media(max-width:520px){.grid{grid-template-columns:1fr}}
+label.f{display:grid;gap:3px;font-size:.85rem;color:var(--mut)}
+label.f output,label.f .val{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.ch1t{color:var(--acc)} .ch2t{color:var(--acc2)}
+table{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}
+th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left;color:var(--mut);font-weight:400}
+.warn{background:#3a2408;border:1px solid var(--warn);color:#ffd9ae;border-radius:10px;padding:9px 12px;font-size:.9rem;display:none}
+.warn.show{display:block}
+.note{color:var(--mut);font-size:.86rem}
+.status{font-size:.9rem;color:var(--mut)}
+.status b{color:var(--ok)}
+.status b.no{color:var(--bad)}
+footer{max-width:1180px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.85rem}
+.kbd{background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:0 5px}
+</style>
+</head>
+<body>
+<header>
+<h1>示波器實驗室 Oscilloscope Lab</h1>
+<p class="sub">雙通道訊號產生器 → 取樣 → 真實觸發搜尋 → 量測。切到 XY 模式看李薩如圖形（Lissajous），並留意取樣混疊（aliasing）警告。</p>
+</header>
+<main>
+<section class="card">
+<h2>顯示幕 <span class="status" id="trigStatus"></span></h2>
+<canvas id="scope" width="1000" height="800" aria-label="示波器顯示幕"></canvas>
+<div class="row" style="margin-top:10px">
+<button id="modeYt" class="on" type="button">YT 模式</button>
+<button id="modeXy" type="button">XY 模式（李薩如）</button>
+<button id="runBtn" class="on" type="button">▶ 運行中</button>
+<span class="status" id="sampleInfo"></span>
+</div>
+<div class="warn" id="aliasWarn" role="alert"></div>
+<p class="note" id="xyInfo"></p>
+<div class="row presets" id="presetRow" aria-label="預設情境"></div>
+</section>
+
+<div style="display:grid;gap:14px;align-content:start">
+<section class="card">
+<h2><span class="ch1t">● CH1</span> 訊號產生器</h2>
+<div class="grid" id="ch1Controls"></div>
+</section>
+<section class="card">
+<h2><span class="ch2t">● CH2</span> 訊號產生器</h2>
+<div class="grid" id="ch2Controls"></div>
+</section>
+<section class="card">
+<h2>示波器設定</h2>
+<div class="grid">
+<label class="f">時基 Timebase（秒/格）
+<select id="timebase"></select></label>
+<label class="f">觸發來源
+<select id="trigSource"><option value="ch1">CH1</option><option value="ch2">CH2</option></select></label>
+<label class="f">觸發邊緣
+<select id="trigEdge"><option value="rising">上升沿 Rising</option><option value="falling">下降沿 Falling</option></select></label>
+<label class="f">觸發電平 Trigger level <span class="val" id="trigLevelVal"></span>
+<input type="range" id="trigLevel" min="-8" max="8" step="0.05" value="0"></label>
+</div>
+<p class="note">觸發是在「取樣後的數位訊號」上搜尋電平穿越點（線性內插），把穿越點對齊螢幕中央；找不到穿越時顯示未觸發、波形自由滾動。</p>
+</section>
+<section class="card">
+<h2>量測 Measurements（由取樣波形計算）</h2>
+<table id="measureTable">
+<thead><tr><th>項目</th><th class="ch1t">CH1</th><th class="ch2t">CH2</th></tr></thead>
+<tbody></tbody>
+</table>
+<p class="note" id="phaseInfo"></p>
+</section>
+<section class="card">
+<h2>CH1 聲音輸出（選用）</h2>
+<div class="row">
+<button id="audioBtn" type="button">🔇 開啟聲音</button>
+<label class="f" style="flex:1">音量（上限保護）<span class="val" id="volVal"></span>
+<input type="range" id="volume" min="0" max="100" step="1" value="20"></label>
+</div>
+<p class="note">預設關閉，需按鈕開啟。音量有硬上限（增益 ≤ 0.15）；音頻夾限在 20 Hz–12 kHz，超出範圍的產生器頻率聽到的會是夾限後的頻率。請注意音量，勿長時間高音量聆聽。</p>
+</section>
+</div>
+</main>
+<footer>
+<p><strong>模型說明與簡化：</strong>訊號為理想波形（正弦/方波 50% 工作週期/三角波/鋸齒波/白雜訊步階），無諧波失真、無探棒負載、無輸入頻寬限制；「雜訊」的頻率參數代表雜訊值更新率。示波器以固定 100 點/格取樣（螢幕 10 格寬），量測值（Vpp、Vrms、零交越頻率、DFT 相位差）全部由取樣後的樣本計算，因此取樣不足時量測會如實變差——這正是混疊警告要提醒的事。真實示波器另有抗混疊濾波、sinc 內插與更複雜的觸發（脈寬、視訊等），本模擬未包含。</p>
+<p><strong>免責聲明：</strong>本頁為教育模擬工具，量測結果僅供學習示波器原理，不可作為電路設計、維修或安全判斷的依據；實際量測請使用合格儀器並遵守電氣安全規範。</p>
+</footer>
+<script>
+"use strict";
+/* ================= Core model ================= */
+var DIV_X=10, DIV_Y=8, PTS_PER_DIV=100, N_PTS=DIV_X*PTS_PER_DIV, BUF_PTS=3*N_PTS;
+var MAX_GAIN=0.15, AUDIO_FMIN=20, AUDIO_FMAX=12000;
+var WAVE_TYPES=["sine","square","triangle","sawtooth","noise"];
+var WAVE_LABELS={sine:"正弦波 Sine",square:"方波 Square",triangle:"三角波 Triangle",sawtooth:"鋸齒波 Sawtooth",noise:"雜訊 Noise"};
+
+function frac(x){return x-Math.floor(x);}
+/* deterministic white-noise hash in [-1,1) */
+function hashNoise(i,seed){
+  var x=(i|0)^Math.imul((seed|0)+1,0x9E3779B1);
+  x=Math.imul(x^(x>>>16),0x45d9f3b); x=Math.imul(x^(x>>>16),0x45d9f3b); x^=x>>>16;
+  return ((x>>>0)/4294967296)*2-1;
+}
+/* unit waveform value at phase p (cycles, any real) */
+function waveformValue(type,p,noiseIndex,seed){
+  var q=frac(p);
+  switch(type){
+    case "sine": return Math.sin(2*Math.PI*q);
+    case "square": return q<0.5?1:-1;
+    case "triangle": return q<0.25?4*q:(q<0.75?2-4*q:4*q-4);
+    case "sawtooth": return 2*q-1;
+    case "noise": return hashNoise(noiseIndex|0,seed|0);
+    default: return 0;
+  }
+}
+/* generator: {type,freq(Hz),amp(peak V),phaseDeg,offset(V),seed} */
+function signalAt(gen,t){
+  var p=gen.freq*t+(gen.phaseDeg||0)/360;
+  var ni=Math.floor(p); /* noise value updates once per 1/freq seconds */
+  return gen.amp*waveformValue(gen.type,p,ni,gen.seed||0)+(gen.offset||0);
+}
+function sampleSignal(gen,t0,dt,n){
+  var out=new Float64Array(n);
+  for(var i=0;i<n;i++) out[i]=signalAt(gen,t0+i*dt);
+  return out;
+}
+/* ---- measurements on sampled data ---- */
+function measure(samples,dt){
+  var n=samples.length,i,v,vmax=-Infinity,vmin=Infinity,sum=0,sumSq=0;
+  for(i=0;i<n;i++){v=samples[i];if(v>vmax)vmax=v;if(v<vmin)vmin=v;sum+=v;sumSq+=v*v;}
+  var mean=sum/n, vrms=Math.sqrt(sumSq/n);
+  var acSq=0; for(i=0;i<n;i++){var d=samples[i]-mean;acSq+=d*d;}
+  /* frequency from rising zero crossings of mean-removed signal, interpolated */
+  var crossings=[];
+  for(i=1;i<n;i++){
+    var a=samples[i-1]-mean,b=samples[i]-mean;
+    if(a<0&&b>=0&&b!==a) crossings.push((i-1+(-a)/(b-a))*dt);
+  }
+  var freq=null,period=null;
+  if(crossings.length>=2){
+    period=(crossings[crossings.length-1]-crossings[0])/(crossings.length-1);
+    if(period>0) freq=1/period;
+  }
+  return {vmax:vmax,vmin:vmin,vpp:vmax-vmin,mean:mean,vrms:vrms,vrmsAc:Math.sqrt(acSq/n),
+          freq:freq,period:period,crossings:crossings.length};
+}
+/* phase (deg) of a signal's fundamental via DFT correlation at freq */
+function fundamentalPhaseDeg(samples,dt,freq){
+  var n=samples.length,sum=0,i;
+  for(i=0;i<n;i++)sum+=samples[i];
+  var mean=sum/n,C=0,S=0,w=2*Math.PI*freq;
+  for(i=0;i<n;i++){var x=samples[i]-mean,t=i*dt;C+=x*Math.cos(w*t);S+=x*Math.sin(w*t);}
+  return Math.atan2(C,S)*180/Math.PI;
+}
+function wrapDeg(d){d=((d+180)%360+360)%360-180;return d===-180?180:d;}
+/* phase of B relative to A (deg, -180..180) at freq */
+function phaseDifferenceDeg(a,b,dt,freq){
+  return wrapDeg(fundamentalPhaseDeg(b,dt,freq)-fundamentalPhaseDeg(a,dt,freq));
+}
+/* ---- trigger search on sampled signal ---- */
+/* returns fractional index of first crossing of level with given edge at/after startIdx, or -1 */
+function findTrigger(samples,level,edge,startIdx){
+  var s=Math.max(1,startIdx|0);
+  for(var i=s;i<samples.length;i++){
+    var a=samples[i-1],b=samples[i];
+    var hit=edge==="falling"?(a>level&&b<=level):(a<level&&b>=level);
+    if(hit&&b!==a) return (i-1)+(level-a)/(b-a);
+  }
+  return -1;
+}
+/* ---- sampling / aliasing ---- */
+function sampleRateFor(timebase){return PTS_PER_DIV/timebase;}
+function aliasedFreq(freq,fs){return Math.abs(freq-Math.round(freq/fs)*fs);}
+function aliasInfo(freq,fs){
+  return {nyquist:fs/2,aliased:freq>fs/2,apparent:aliasedFreq(freq,fs),
+          samplesPerCycle:freq>0?fs/freq:Infinity};
+}
+/* rational approximation p/q of r (continued fractions) */
+function ratioApprox(r,maxDen){
+  if(!(r>0)||!isFinite(r))return null;
+  var best={p:1,q:1,err:Infinity};
+  for(var q=1;q<=maxDen;q++){
+    var p=Math.round(r*q); if(p<1)continue;
+    var err=Math.abs(r-p/q);
+    if(err<best.err-1e-12)best={p:p,q:q,err:err};
+  }
+  var g=gcd(best.p,best.q);
+  return {p:best.p/g,q:best.q/g,err:best.err,exact:best.err<1e-9};
+}
+function gcd(a,b){a=Math.abs(a);b=Math.abs(b);while(b){var t=a%b;a=b;b=t;}return a||1;}
+function volumeToGain(v){v=Math.max(0,Math.min(100,v));return MAX_GAIN*v/100;}
+function audioFreq(freq){return Math.max(AUDIO_FMIN,Math.min(AUDIO_FMAX,freq));}
+function fmtFreq(f){
+  if(f===null||f===undefined||!isFinite(f))return "—";
+  if(f>=1e6)return (f/1e6).toPrecision(4)+" MHz";
+  if(f>=1e3)return (f/1e3).toPrecision(4)+" kHz";
+  return f.toPrecision(4)+" Hz";
+}
+function fmtTime(s){
+  if(s===null||s===undefined||!isFinite(s))return "—";
+  if(s>=1)return s.toPrecision(3)+" s";
+  if(s>=1e-3)return (s*1e3).toPrecision(3)+" ms";
+  if(s>=1e-6)return (s*1e6).toPrecision(3)+" µs";
+  return (s*1e9).toPrecision(3)+" ns";
+}
+</script>
+<script>
+"use strict";
+/* ================= State & acquisition ================= */
+var TIMEBASES=[];
+[1,2,5].forEach(function(m){for(var e=-7;e<=0;e++)TIMEBASES.push(m*Math.pow(10,e));});
+TIMEBASES.sort(function(a,b){return a-b;});
+var VOLTS_DIV=[0.01,0.02,0.05,0.1,0.2,0.5,1,2,5,10];
+
+var state={
+  mode:"yt", running:true, time:0,
+  ch1:{type:"sine",freq:1000,amp:2,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:1},
+  ch2:{type:"sine",freq:1000,amp:2,phaseDeg:90,offset:0,enabled:true,voltsDiv:1,seed:2},
+  timebase:0.0002, trigger:{source:"ch1",level:0,edge:"rising"},
+  audio:{on:false,volume:20}
+};
+
+/* Sample a 3-screen buffer ending near state.time, search trigger in the
+   middle screen, extract one screen with the trigger crossing centred. */
+function acquire(st){
+  st=st||state;
+  var dt=st.timebase/PTS_PER_DIV, fs=1/dt;
+  var t0=st.time-BUF_PTS*dt;
+  var buf1=sampleSignal(st.ch1,t0,dt,BUF_PTS);
+  var buf2=sampleSignal(st.ch2,t0,dt,BUF_PTS);
+  var src=st.trigger.source==="ch2"?buf2:buf1;
+  var trigIdx=findTrigger(src,st.trigger.level,st.trigger.edge,N_PTS);
+  var triggered=trigIdx>=0&&trigIdx<2*N_PTS;
+  var start=triggered?Math.round(trigIdx)-N_PTS/2:BUF_PTS-N_PTS;
+  start=Math.max(0,Math.min(BUF_PTS-N_PTS,start));
+  return {dt:dt,sampleRate:fs,triggered:triggered,triggerIndex:trigIdx,
+    buf1:buf1,buf2:buf2,
+    ch1:buf1.slice(start,start+N_PTS),ch2:buf2.slice(start,start+N_PTS),
+    startIndex:start,t0:t0+start*dt};
+}
+/* XY (Lissajous) points: x=CH1, y=CH2 over one pattern period when ratio is rational */
+function lissajousPoints(st,n){
+  st=st||state; n=n||4000;
+  var fx=st.ch1.freq,fy=st.ch2.freq;
+  var ratio=ratioApprox(fx/fy,50);
+  var dur;
+  if(ratio&&ratio.exact) dur=ratio.p/fx;           /* one closed pattern (= q/fy) */
+  else dur=Math.max(10/fx,10/fy);                  /* drifting pattern window */
+  var dt=dur/n,pts=[],t0=st.time;
+  for(var i=0;i<=n;i++){
+    var t=t0+i*dt;
+    pts.push({x:signalAt(st.ch1,t),y:signalAt(st.ch2,t)});
+  }
+  return {points:pts,ratio:ratio,duration:dur};
+}
+function measurements(st,acq){
+  acq=acq||acquire(st);
+  var m1=measure(acq.buf1,acq.dt),m2=measure(acq.buf2,acq.dt);
+  var f=m1.freq||st.ch1.freq;
+  var phase=(st.ch1.type!=="noise"&&st.ch2.type!=="noise")?
+    phaseDifferenceDeg(acq.buf1,acq.buf2,acq.dt,f):null;
+  return {ch1:m1,ch2:m2,phaseDiffDeg:phase,acq:acq};
+}
+</script>
+<script>
+"use strict";
+/* ================= UI ================= */
+function $(id){return document.getElementById(id);}
+var canvas=$("scope"),ctx=null;
+try{ctx=canvas&&canvas.getContext?canvas.getContext("2d"):null;}catch(e){ctx=null;}
+
+function buildChannelControls(elId,chKey){
+  var el=$(elId),ch=state[chKey];
+  var typeOpts=WAVE_TYPES.map(function(t){
+    return '<option value="'+t+'"'+(ch.type===t?" selected":"")+">"+WAVE_LABELS[t]+"</option>";}).join("");
+  var vdOpts=VOLTS_DIV.map(function(v){
+    return '<option value="'+v+'"'+(ch.voltsDiv===v?" selected":"")+">"+v+" V/div</option>";}).join("");
+  el.innerHTML=
+   '<label class="f">波形<select data-k="type">'+typeOpts+"</select></label>"+
+   '<label class="f">顯示<input type="checkbox" data-k="enabled"'+(ch.enabled?" checked":"")+"></label>"+
+   '<label class="f">頻率 <span class="val" data-out="freq"></span>'+
+     '<input type="range" data-k="freqLog" min="-1" max="6" step="0.01"></label>'+
+   '<label class="f">振幅（峰值 V）<span class="val" data-out="amp"></span>'+
+     '<input type="range" data-k="amp" min="0" max="10" step="0.05"></label>'+
+   '<label class="f">相位（度）<span class="val" data-out="phaseDeg"></span>'+
+     '<input type="range" data-k="phaseDeg" min="-180" max="180" step="1"></label>'+
+   '<label class="f">直流偏移（V）<span class="val" data-out="offset"></span>'+
+     '<input type="range" data-k="offset" min="-5" max="5" step="0.05"></label>'+
+   '<label class="f">垂直刻度<select data-k="voltsDiv">'+vdOpts+"</select></label>";
+  function sync(){
+    el.querySelector('[data-k="type"]').value=ch.type;
+    el.querySelector('[data-k="enabled"]').checked=!!ch.enabled;
+    el.querySelector('[data-k="freqLog"]').value=Math.log10(ch.freq);
+    el.querySelector('[data-k="amp"]').value=ch.amp;
+    el.querySelector('[data-k="phaseDeg"]').value=ch.phaseDeg;
+    el.querySelector('[data-k="offset"]').value=ch.offset;
+    el.querySelector('[data-k="voltsDiv"]').value=String(ch.voltsDiv);
+    el.querySelector('[data-out="freq"]').textContent=fmtFreq(ch.freq);
+    el.querySelector('[data-out="amp"]').textContent=ch.amp.toFixed(2)+" Vpk";
+    el.querySelector('[data-out="phaseDeg"]').textContent=ch.phaseDeg+"°";
+    el.querySelector('[data-out="offset"]').textContent=ch.offset.toFixed(2)+" V";
+  }
+  el.addEventListener("input",function(ev){
+    var k=ev.target.getAttribute("data-k"); if(!k)return;
+    if(k==="type")ch.type=ev.target.value;
+    else if(k==="enabled")ch.enabled=ev.target.checked;
+    else if(k==="freqLog")ch.freq=Math.pow(10,parseFloat(ev.target.value));
+    else if(k==="voltsDiv")ch.voltsDiv=parseFloat(ev.target.value);
+    else ch[k]=parseFloat(ev.target.value);
+    sync(); refresh(); updateAudio();
+  });
+  el.addEventListener("change",function(ev){
+    var k=ev.target.getAttribute("data-k"); if(!k)return;
+    if(k==="type")ch.type=ev.target.value;
+    else if(k==="enabled")ch.enabled=ev.target.checked;
+    else if(k==="voltsDiv")ch.voltsDiv=parseFloat(ev.target.value);
+    sync(); refresh(); updateAudio();
+  });
+  return sync;
+}
+var syncCh1=buildChannelControls("ch1Controls","ch1");
+var syncCh2=buildChannelControls("ch2Controls","ch2");
+
+var tbSel=$("timebase");
+tbSel.innerHTML=TIMEBASES.map(function(t){
+  return '<option value="'+t+'">'+fmtTime(t)+"/div</option>";}).join("");
+function syncScopeControls(){
+  tbSel.value=String(state.timebase);
+  $("trigSource").value=state.trigger.source;
+  $("trigEdge").value=state.trigger.edge;
+  $("trigLevel").value=state.trigger.level;
+  $("trigLevelVal").textContent=state.trigger.level.toFixed(2)+" V";
+  $("modeYt").classList.toggle("on",state.mode==="yt");
+  $("modeXy").classList.toggle("on",state.mode==="xy");
+  $("runBtn").classList.toggle("on",state.running);
+  $("runBtn").textContent=state.running?"▶ 運行中":"⏸ 已暫停";
+  $("volVal").textContent=state.audio.volume+"%";
+  $("volume").value=state.audio.volume;
+}
+tbSel.addEventListener("change",function(){state.timebase=parseFloat(tbSel.value);refresh();});
+$("trigSource").addEventListener("change",function(){state.trigger.source=this.value;refresh();});
+$("trigEdge").addEventListener("change",function(){state.trigger.edge=this.value;refresh();});
+$("trigLevel").addEventListener("input",function(){
+  state.trigger.level=parseFloat(this.value);syncScopeControls();refresh();});
+$("modeYt").addEventListener("click",function(){state.mode="yt";syncScopeControls();refresh();});
+$("modeXy").addEventListener("click",function(){state.mode="xy";syncScopeControls();refresh();});
+$("runBtn").addEventListener("click",function(){state.running=!state.running;syncScopeControls();});
+$("volume").addEventListener("input",function(){
+  state.audio.volume=parseFloat(this.value);syncScopeControls();updateAudio();});
+
+/* ---------- drawing ---------- */
+function draw(acq){
+  if(!ctx||!canvas)return;
+  var W=canvas.width,H=canvas.height;
+  ctx.fillStyle="#04140c";ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle="rgba(120,255,170,0.22)";ctx.lineWidth=1;
+  var i,x,y;
+  for(i=0;i<=DIV_X;i++){x=i*W/DIV_X;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(i=0;i<=DIV_Y;i++){y=i*H/DIV_Y;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  ctx.strokeStyle="rgba(120,255,170,0.45)";
+  ctx.beginPath();ctx.moveTo(W/2,0);ctx.lineTo(W/2,H);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(0,H/2);ctx.lineTo(W,H/2);ctx.stroke();
+  function trace(samples,voltsDiv,color){
+    ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.beginPath();
+    for(var j=0;j<samples.length;j++){
+      var px=j/(samples.length-1)*W;
+      var py=H/2-(samples[j]/voltsDiv)*(H/DIV_Y);
+      if(j===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+    }
+    ctx.stroke();
+  }
+  if(state.mode==="xy"){
+    var lp=lissajousPoints(state,4000);
+    ctx.strokeStyle="#57e389";ctx.lineWidth=2.5;ctx.beginPath();
+    lp.points.forEach(function(p,j){
+      var px=W/2+(p.x/state.ch1.voltsDiv)*(W/DIV_X);
+      var py=H/2-(p.y/state.ch2.voltsDiv)*(H/DIV_Y);
+      if(j===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+    });
+    ctx.stroke();
+  }else{
+    if(state.ch1.enabled)trace(acq.ch1,state.ch1.voltsDiv,"#ffd23f");
+    if(state.ch2.enabled)trace(acq.ch2,state.ch2.voltsDiv,"#39d5e8");
+    /* trigger level marker */
+    var srcCh=state.trigger.source==="ch2"?state.ch2:state.ch1;
+    var ty=H/2-(state.trigger.level/srcCh.voltsDiv)*(H/DIV_Y);
+    ctx.fillStyle=acq.triggered?"#57e389":"#ff6b6b";
+    ctx.beginPath();ctx.moveTo(W-2,ty);ctx.lineTo(W-20,ty-9);ctx.lineTo(W-20,ty+9);
+    ctx.closePath();ctx.fill();
+  }
+}
+function refresh(){
+  var acq=acquire(state);
+  draw(acq);
+  $("trigStatus").innerHTML=state.mode==="xy"?"（XY 模式不使用觸發）":
+    (acq.triggered?'<b>● 已觸發 Trig\'d</b>':'<b class="no">● 未觸發（自由滾動）</b>');
+  $("sampleInfo").textContent="取樣率 "+fmtFreq(acq.sampleRate).replace("Hz","S/s")+
+    "（"+PTS_PER_DIV+" 點/格），Nyquist "+fmtFreq(acq.sampleRate/2);
+  var warns=[];
+  [["CH1",state.ch1],["CH2",state.ch2]].forEach(function(pair){
+    var ch=pair[1]; if(!ch.enabled||ch.type==="noise")return;
+    var ai=aliasInfo(ch.freq,acq.sampleRate);
+    if(ai.aliased)warns.push(pair[0]+" 頻率 "+fmtFreq(ch.freq)+" 超過 Nyquist "+fmtFreq(ai.nyquist)+
+      "，將混疊（aliasing）成看似 "+fmtFreq(ai.apparent)+" 的假波形——請加快時基（減小 s/div）。");
+    else if(ai.samplesPerCycle<10)warns.push(pair[0]+" 每週期僅 "+ai.samplesPerCycle.toFixed(1)+
+      " 個取樣點，波形與量測精度有限。");
+  });
+  var aw=$("aliasWarn");
+  aw.textContent=warns.join(" ");
+  aw.classList.toggle("show",warns.length>0);
+  var lp=lissajousPoints(state,10);
+  $("xyInfo").textContent=state.mode==="xy"?
+    ("李薩如頻率比 fx : fy = "+fmtFreq(state.ch1.freq)+" : "+fmtFreq(state.ch2.freq)+
+     (lp.ratio?(" ≈ "+lp.ratio.p+" : "+lp.ratio.q+(lp.ratio.exact?"（圖形閉合）":"（近似比，圖形會緩慢進動）")):"")+
+     "；相位差決定圖形形狀（1:1、90° 為圓，0° 為斜線）。"):"";
+  var m=measurements(state,acq);
+  function row(label,f1,f2){return "<tr><td>"+label+"</td><td>"+f1+"</td><td>"+f2+"</td></tr>";}
+  function v(x,u){return x===null||x===undefined?"—":x.toFixed(3)+" "+u;}
+  $("measureTable").querySelector("tbody").innerHTML=
+    row("Vpp 峰對峰",v(m.ch1.vpp,"V"),v(m.ch2.vpp,"V"))+
+    row("Vrms（交流）",v(m.ch1.vrmsAc,"V"),v(m.ch2.vrmsAc,"V"))+
+    row("平均值（直流）",v(m.ch1.mean,"V"),v(m.ch2.mean,"V"))+
+    row("頻率（零交越）",fmtFreq(m.ch1.freq),fmtFreq(m.ch2.freq))+
+    row("週期",fmtTime(m.ch1.period),fmtTime(m.ch2.period));
+  $("phaseInfo").textContent=m.phaseDiffDeg===null?
+    "相位差：雜訊訊號無定義相位。":
+    "CH2 相對 CH1 的基波相位差（DFT 計算）："+m.phaseDiffDeg.toFixed(1)+"°"+
+    (Math.abs(Math.abs(m.ch1.freq||0)-(m.ch2.freq||0))>0.01*(m.ch1.freq||1)?
+      "（注意：兩通道頻率不同，相位差隨時間漂移，此為當下取樣窗的數值）":"");
+  return acq;
+}
+</script>
+<script>
+"use strict";
+/* ================= Audio (guarded, off by default) ================= */
+var audioCtx=null,audioNode=null,audioGain=null;
+function stopAudioNode(){
+  if(audioNode){try{audioNode.stop();}catch(e){} try{audioNode.disconnect();}catch(e){} audioNode=null;}
+}
+function updateAudio(){
+  if(!state.audio.on||!audioCtx||!audioGain)return;
+  audioGain.gain.value=volumeToGain(state.audio.volume);
+  if(audioNode&&audioNode.frequency)audioNode.frequency.value=audioFreq(state.ch1.freq);
+}
+function setAudio(on){
+  var AC=window.AudioContext||window.webkitAudioContext;
+  if(on&&!AC){$("audioBtn").textContent="🔇 此瀏覽器不支援 WebAudio";return false;}
+  state.audio.on=!!on;
+  if(on){
+    try{
+      if(!audioCtx){audioCtx=new AC();audioGain=audioCtx.createGain();
+        audioGain.gain.value=volumeToGain(state.audio.volume);
+        audioGain.connect(audioCtx.destination);}
+      if(audioCtx.resume)audioCtx.resume();
+      stopAudioNode();
+      if(state.ch1.type==="noise"){
+        var len=audioCtx.sampleRate,buf=audioCtx.createBuffer(1,len,audioCtx.sampleRate);
+        var d=buf.getChannelData(0);
+        for(var i=0;i<len;i++)d[i]=hashNoise(i,state.ch1.seed);
+        audioNode=audioCtx.createBufferSource();audioNode.buffer=buf;audioNode.loop=true;
+      }else{
+        audioNode=audioCtx.createOscillator();
+        audioNode.type=state.ch1.type;
+        audioNode.frequency.value=audioFreq(state.ch1.freq);
+      }
+      audioNode.connect(audioGain);audioNode.start();
+    }catch(e){state.audio.on=false;$("audioBtn").textContent="🔇 音訊啟動失敗";return false;}
+  }else stopAudioNode();
+  $("audioBtn").textContent=state.audio.on?"🔊 關閉聲音":"🔇 開啟聲音";
+  $("audioBtn").classList.toggle("on",state.audio.on);
+  return state.audio.on;
+}
+$("audioBtn").addEventListener("click",function(){setAudio(!state.audio.on);});
+
+/* ================= Presets ================= */
+var PRESETS=[
+ {id:"sine-measure",label:"正弦波量測",apply:function(){
+   state.mode="yt";state.ch1={type:"sine",freq:1000,amp:2,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:1};
+   state.ch2.enabled=false;state.timebase=0.0002;state.trigger={source:"ch1",level:0,edge:"rising"};}},
+ {id:"square-triangle",label:"方波＋三角波",apply:function(){
+   state.mode="yt";state.ch1={type:"square",freq:500,amp:2.5,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:1};
+   state.ch2={type:"triangle",freq:500,amp:2.5,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:2};
+   state.timebase=0.0005;state.trigger={source:"ch1",level:0,edge:"rising"};}},
+ {id:"lissajous-11",label:"李薩如 1:1（圓）",apply:function(){
+   state.mode="xy";state.ch1={type:"sine",freq:1000,amp:3,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:1};
+   state.ch2={type:"sine",freq:1000,amp:3,phaseDeg:90,offset:0,enabled:true,voltsDiv:1,seed:2};}},
+ {id:"lissajous-32",label:"李薩如 3:2",apply:function(){
+   state.mode="xy";state.ch1={type:"sine",freq:1500,amp:3,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:1};
+   state.ch2={type:"sine",freq:1000,amp:3,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:2};}},
+ {id:"lissajous-54",label:"李薩如 5:4",apply:function(){
+   state.mode="xy";state.ch1={type:"sine",freq:1250,amp:3,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:1};
+   state.ch2={type:"sine",freq:1000,amp:3,phaseDeg:45,offset:0,enabled:true,voltsDiv:1,seed:2};}},
+ {id:"aliasing",label:"混疊示範",apply:function(){
+   state.mode="yt";state.ch1={type:"sine",freq:9000,amp:2,phaseDeg:0,offset:0,enabled:true,voltsDiv:1,seed:1};
+   state.ch2.enabled=false;state.timebase=0.01;state.trigger={source:"ch1",level:0,edge:"rising"};}}
+];
+function applyPreset(id){
+  for(var i=0;i<PRESETS.length;i++)if(PRESETS[i].id===id){
+    PRESETS[i].apply();syncCh1();syncCh2();syncScopeControls();refresh();updateAudio();
+    return true;}
+  return false;
+}
+$("presetRow").innerHTML=PRESETS.map(function(p){
+  return '<button type="button" data-preset="'+p.id+'">'+p.label+"</button>";}).join("");
+$("presetRow").addEventListener("click",function(ev){
+  var id=ev.target.getAttribute&&ev.target.getAttribute("data-preset");
+  if(id)applyPreset(id);
+});
+
+/* animation loop (guarded for jsdom) */
+var lastTs=null;
+function tick(ts){
+  if(state.running){
+    if(lastTs!==null)state.time+=(ts-lastTs)/1000;
+    refresh();
+  }
+  lastTs=ts;
+  if(typeof requestAnimationFrame==="function")requestAnimationFrame(tick);
+}
+syncCh1();syncCh2();syncScopeControls();refresh();
+if(typeof requestAnimationFrame==="function")requestAnimationFrame(tick);
+
+window.__app={state:state,waveformValue:waveformValue,signalAt:signalAt,sampleSignal:sampleSignal,
+  measure:measure,fundamentalPhaseDeg:fundamentalPhaseDeg,phaseDifferenceDeg:phaseDifferenceDeg,
+  findTrigger:findTrigger,sampleRateFor:sampleRateFor,aliasedFreq:aliasedFreq,aliasInfo:aliasInfo,
+  ratioApprox:ratioApprox,acquire:acquire,lissajousPoints:lissajousPoints,measurements:measurements,
+  volumeToGain:volumeToGain,audioFreq:audioFreq,fmtFreq:fmtFreq,fmtTime:fmtTime,wrapDeg:wrapDeg,
+  hashNoise:hashNoise,applyPreset:applyPreset,PRESETS:PRESETS,TIMEBASES:TIMEBASES,
+  MAX_GAIN:MAX_GAIN,refresh:refresh,setAudio:setAudio};
+</script>
+</body>
+</html>
